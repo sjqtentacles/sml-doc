@@ -10,7 +10,9 @@
    specification or `and` binding that is the next thing after it; one that
    stands before anything else is ignored. A structure or functor with a result
    signature lists the members of that signature, looked up by name among all the
-   inputs; if no input declares it, the members of the body are listed instead.
+   inputs; one without a doc-comment there takes that of its declaration in the
+   body. If no input declares the signature, the members of the body are listed
+   instead.
 
    The pure core (`modules`, `modulesOfFiles`, `renderString`, `markdownString`)
    is deterministic and golden-tested; `render` is the thin file-I/O shell. *)

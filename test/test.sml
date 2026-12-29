@@ -135,6 +135,17 @@ struct
         ("signature SIG [type t] | structure S [type t]",
          "signature SIG = sig type t end\n\
          \structure S : SIG where type t = int = struct type t = int val h = 2 end")
+      val () = checkSrc "comments in the body serve an undocumented signature"
+        ("structure S [val a : int {two}; type t {t}; val f : int {spec}; exception a; val b : int]",
+         "structure S :> sig val a : int type t (** spec *) val f : int exception a val b : int end =\n\
+         \struct (** one *) val a = 0 (** two *) fun a x = x (** t *) datatype t = T\n\
+         \(** body *) val f = 1 exception a val b = 2 end")
+      val () = checkSrc "the same through a signature's name"
+        ("signature SIG [val x : int] | structure S [val x : int {impl}]",
+         "signature SIG = sig val x : int end structure S :> SIG = struct (** impl *) val x = 1 end")
+      val () = checkSrc "the same in a functor"
+        ("functor F [val a : int {impl}]",
+         "functor F (X : ORD) : sig val a : int end = struct (** impl *) val a = 1 end")
       val () = checkSrc "unknown signature: members of the body"
         ("structure S [val x]", "structure S :> SIG = struct val x = 1 end")
       val () = checkSrc "signature that names another"

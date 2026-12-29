@@ -54,8 +54,9 @@ directory and writes a file. Doc-comments use the `(** ... *)` convention, with
 exactly two asterisks, and attach to the declaration they immediately precede.
 
 A structure or functor with a result signature lists the members of that
-signature, which may be declared in any of the input files; if none declares it,
-the members of the body are listed. A file that does not parse is left out and
+signature, which may be declared in any of the input files; a member without a
+doc-comment there takes that of its declaration in the body. If no file declares
+the signature, the members of the body are listed. A file that does not parse is left out and
 named under "Unparsed files" (`modules`, which takes one source, raises instead).
 
 ## Build & test
@@ -67,7 +68,7 @@ make all-tests   # both compilers
 make example     # generate an HTML index for a fixture package
 ```
 
-Both compilers report `47 passed, 0 failed` with byte-identical output. The RED
+Both compilers report `50 passed, 0 failed` with byte-identical output. The RED
 vector set is the exact golden HTML index for a small fixture package.
 
 ## Example

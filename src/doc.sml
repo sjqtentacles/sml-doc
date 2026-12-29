@@ -254,10 +254,27 @@ struct
                NONE => NONE
              | SOME ((se, docs), env) => itemsOfSigexp (env, docs) se)
 
+  (* An item of a signature that has no documentation there takes that of the
+     declaration that implements it: the last one of its name in the body. *)
+  fun documentedBy body (it : item) : item =
+    let
+      fun space kind =
+        case kind of "fun" => "val" | "datatype" => "type" | _ => kind
+      fun same (b : item) =
+        #name b = #name it andalso space (#kind b) = space (#kind it)
+    in
+      if #doc it <> "" then it
+      else
+        case List.find same (List.rev body) of
+            NONE => it
+          | SOME b => { kind = #kind it, name = #name it, detail = #detail it,
+                        doc = #doc b }
+    end
+
   (* the members a signature lets through, or all of them if it is not known *)
   fun itemsOfSealed (env, docs) (se, sg) =
     case itemsOfSigexp (env, docs) sg of
-        SOME items => items
+        SOME items => List.map (documentedBy (itemsOfStrexp (env, docs) se)) items
       | NONE => itemsOfStrexp (env, docs) se
 
   and itemsOfStrexp (env, docs) se =
