@@ -352,8 +352,7 @@ struct
             in
               case (SOME (parseSource src), "")
                    handle Lexer.Lex m => (NONE, m)
-                        | Parser.Parse m => (NONE, m)
-                        | Chr => (NONE, "bad character escape") of
+                        | Parser.Parse m => (NONE, m) of
                   (SOME source, _) => go (rest, source :: sources, failed)
                 | (NONE, message) => fail message
             end

@@ -68,7 +68,7 @@ make all-tests   # both compilers
 make example     # generate an HTML index for a fixture package
 ```
 
-Both compilers report `50 passed, 0 failed` with byte-identical output. The RED
+Both compilers report `51 passed, 0 failed` with byte-identical output. The RED
 vector set is the exact golden HTML index for a small fixture package.
 
 ## Example

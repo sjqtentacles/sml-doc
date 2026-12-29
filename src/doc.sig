@@ -27,8 +27,8 @@ sig
   type modul = { kind : string, name : string, doc : string, items : item list }
 
   (* Extract the modules documented in a single source string. Source that the
-     sml-mlast frontend does not accept raises its `Lexer.Lex` or `Parser.Parse`,
-     or `Chr` for a character escape out of range. *)
+     sml-mlast frontend does not accept raises its `Lexer.Lex` or
+     `Parser.Parse`. *)
   val modules : string -> modul list
 
   (* The same for a set of (filename, source) inputs, in order. An input that

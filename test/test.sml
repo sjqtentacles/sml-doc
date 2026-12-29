@@ -192,6 +192,10 @@ struct
       val () = checkStringList "files that do not parse"
         (["bad.sml", "open.sml"], List.map #1 failed)
       val () = check "with a reason" (List.all (fn (_, m) => m <> "") failed)
+      val () = checkStringList "character escape out of range: the lexer's reason"
+        (["c.sml: character code above 255"],
+         List.map (fn (n, m) => n ^ ": " ^ m)
+           (#failed (Doc.modulesOfFiles [("c.sml", "val s = \"\\999\"")])))
       val () = checkRaises "modules still raises" (fn () => Doc.modules (#2 bad))
 
       val html = Doc.renderString {title = "t", files = [bad, sealed]}
