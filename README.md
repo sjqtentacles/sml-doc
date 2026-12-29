@@ -41,15 +41,22 @@ type item  = { kind : string, name : string, detail : string, doc : string }
 type modul = { kind : string, name : string, doc : string, items : item list }
 
 val modules        : string -> modul list
+val modulesOfFiles : (string * string) list
+                     -> { modules : modul list, failed : (string * string) list }
 val renderString   : { title : string, files : (string * string) list } -> string
 val markdownString : { title : string, files : (string * string) list } -> string
 val render         : { root : string, out : string } -> unit
 ```
 
-The pure core (`modules`, `renderString`, `markdownString`) is deterministic
-and golden-tested; `render` is the thin file-I/O shell that scans a directory
-and writes a file. Doc-comments use the `(** ... *)` convention and attach to
-the declaration they precede.
+The pure core (`modules`, `modulesOfFiles`, `renderString`, `markdownString`) is
+deterministic and golden-tested; `render` is the thin file-I/O shell that scans a
+directory and writes a file. Doc-comments use the `(** ... *)` convention, with
+exactly two asterisks, and attach to the declaration they immediately precede.
+
+A structure or functor with a result signature lists the members of that
+signature, which may be declared in any of the input files; if none declares it,
+the members of the body are listed. A file that does not parse is left out and
+named under "Unparsed files" (`modules`, which takes one source, raises instead).
 
 ## Build & test
 
@@ -60,7 +67,7 @@ make all-tests   # both compilers
 make example     # generate an HTML index for a fixture package
 ```
 
-Both compilers report `9 passed, 0 failed` with byte-identical output. The RED
+Both compilers report `47 passed, 0 failed` with byte-identical output. The RED
 vector set is the exact golden HTML index for a small fixture package.
 
 ## Example

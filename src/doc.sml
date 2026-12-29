@@ -20,206 +20,331 @@ struct
     "datatype " ^ tv tyvars ^ name ^ " = "
     ^ String.concatWith " | " (List.map conStr cons)
 
-  (* ---- doc-comment scanner: pairs (** ... *) with the following decl name ---- *)
+  (* Signature and structure expressions in one line; a body is elided. *)
+  fun sigexpStr se =
+    case se of
+        SigId nm => nm
+      | SigSig _ => "sig ... end"
+      | SigWhere (se, binds) =>
+          sigexpStr se
+          ^ String.concat
+              (List.map (fn (tvs, nm, t) =>
+                 " where type " ^ tv tvs ^ nm ^ " = " ^ PpAst.ppTy t) binds)
+
+  fun strexpStr se =
+    case se of
+        StrId nm => nm
+      | StrApp (f, arg) => f ^ " (" ^ strexpStr arg ^ ")"
+      | StrStruct _ => "struct ... end"
+      | StrLet _ => "let ... end"
+      | StrConstraint (se, sg, opaque) => strexpStr se ^ ascriptionStr (sg, opaque)
+  and ascriptionStr (sg, opaque) =
+    (if opaque then " :> " else " : ") ^ sigexpStr sg
+
+  (* What follows the name of a structure: its signature if it has one, or else
+     the structure it is a copy or a functor's result of. *)
+  fun strSuffix se =
+    case se of
+        StrConstraint (_, sg, opaque) => ascriptionStr (sg, opaque)
+      | StrId _ => " = " ^ strexpStr se
+      | StrApp _ => " = " ^ strexpStr se
+      | _ => ""
+
+  (* ---- doc-comments: a (** ... *) documents the token that comes next ---- *)
 
   fun normalizeWs s =
     let
       val toks = String.tokens Char.isSpace s
     in String.concatWith " " toks end
 
-  fun collectDocs src =
+  (* The last doc-comment in src[i, stop), which holds only white space and
+     (closed) comments, or "". Exactly two asterisks open a doc-comment: more of
+     them make a banner. *)
+  fun docIn src (i, stop) =
     let
-      val n = String.size src
-      fun ch i = String.sub (src, i)
-      val docs = ref ([] : (string * string) list)
-      val pending = ref (NONE : string option)
-      fun isIdCh c =
-        Char.isAlphaNum c orelse c = #"_" orelse c = #"'" orelse c = #"."
-      fun isKw w =
-        List.exists (fn k => k = w)
-          ["val", "fun", "type", "datatype", "exception",
-           "structure", "signature", "functor", "eqtype"]
-      fun skipString (i, q) =
-        if i >= n then i
-        else if ch i = #"\\" andalso i + 1 < n then skipString (i + 2, q)
-        else if ch i = q then i + 1
-        else skipString (i + 1, q)
-      fun readComment (i, depth) =
-        if depth = 0 then i
-        else if i + 1 < n andalso ch i = #"(" andalso ch (i + 1) = #"*"
-          then readComment (i + 2, depth + 1)
-        else if i + 1 < n andalso ch i = #"*" andalso ch (i + 1) = #")"
-          then readComment (i + 2, depth - 1)
-        else if i < n then readComment (i + 1, depth)
-        else i
-      fun readIdent i =
-        let fun go j = if j < n andalso isIdCh (ch j) then go (j + 1) else j
-        in go i end
-      fun skipWs j = if j < n andalso Char.isSpace (ch j) then skipWs (j + 1) else j
-      fun afterKw i =
-        let
-          val j = skipWs i
-          (* skip a tyvar seq: 'a  or  ( ... ) *)
-          val j =
-            if j < n andalso ch j = #"'" then readIdent j
-            else if j < n andalso ch j = #"(" then
-              let
-                fun go (k, d) =
-                  if k >= n then k
-                  else if ch k = #"(" then go (k + 1, d + 1)
-                  else if ch k = #")" then (if d = 1 then k + 1 else go (k + 1, d - 1))
-                  else go (k + 1, d)
-              in go (j, 0) end
-            else j
-          val j = skipWs j
-          val e = readIdent j
-        in (String.substring (src, j, e - j), e) end
-      fun loop i =
-        if i >= n then ()
-        else
-          let val c = ch i in
-            if i + 1 < n andalso c = #"(" andalso ch (i + 1) = #"*" then
-              let
-                val isDoc =
-                  i + 2 < n andalso ch (i + 2) = #"*"
-                  andalso not (i + 3 < n andalso ch (i + 3) = #")")
-                val e = readComment (i + 2, 1)
-              in
-                if isDoc then
-                  let val inner = String.substring (src, i + 3, (e - 2) - (i + 3))
-                  in pending := SOME (normalizeWs inner); loop e end
-                else loop e
-              end
-            else if c = #"\"" then loop (skipString (i + 1, #"\""))
-            else if Char.isAlpha c then
-              let
-                val e = readIdent i
-                val w = String.substring (src, i, e - i)
-              in
-                if isKw w then
-                  let val (name, e2) = afterKw e
-                  in (case !pending of
-                          SOME d => (docs := (name, d) :: !docs; pending := NONE)
-                        | NONE => ());
-                     loop e2
-                  end
-                else loop e
-              end
-            else loop (i + 1)
+      fun at (k, s) =
+        k + 1 < stop andalso String.sub (src, k) = String.sub (s, 0)
+        andalso String.sub (src, k + 1) = String.sub (s, 1)
+      fun close (k, depth) =
+        if depth = 0 orelse k >= stop then k
+        else if at (k, "(*") then close (k + 2, depth + 1)
+        else if at (k, "*)") then close (k + 2, depth - 1)
+        else close (k + 1, depth)
+      fun isDoc k =
+        String.sub (src, k + 2) = #"*"
+        andalso String.sub (src, k + 3) <> #"*"
+        andalso String.sub (src, k + 3) <> #")"
+      fun go (k, found) =
+        if k >= stop then found
+        else if at (k, "(*") then
+          let val e = close (k + 2, 1)
+          in
+            go (e, if isDoc k
+                   then normalizeWs (String.substring (src, k + 3, e - k - 5))
+                   else found)
           end
-      val () = loop 0
-    in List.rev (!docs) end
+        else go (k + 1, found)
+    in go (i, "") end
+
+  (* A parsed source. `docs span` is the documentation of each binding of the
+     declaration at `span`: the doc-comment before its first token, then the one
+     before each `and` that joins its bindings. *)
+  type source = { prog : program, docs : span -> string list }
+
+  fun parseSource src : source =
+    let
+      val ptoks = Lexer.tokenize src
+      val prog = Parser.parse ptoks
+      val toks = Vector.fromList ptoks
+      val n = Vector.length toks
+      fun lo i = #lo (#2 (Vector.sub (toks, i)))
+      fun hi i = #hi (#2 (Vector.sub (toks, i)))
+
+      val lines =
+        let
+          fun starts (i, acc) =
+            if i >= String.size src then List.rev acc
+            else starts (i + 1, if String.sub (src, i) = #"\n" then i + 1 :: acc else acc)
+        in Vector.fromList (0 :: starts (0, [])) end
+      fun offset ({line, col} : pos) = Vector.sub (lines, line) + col
+
+      fun docBefore i =
+        docIn src (if i = 0 then 0 else offset (hi (i - 1)), offset (lo i))
+
+      fun before' (a : pos, b : pos) =
+        #line a < #line b orelse (#line a = #line b andalso #col a < #col b)
+      (* index of the first token in [a, b) that does not start before p *)
+      fun find (p, a, b) =
+        if a >= b then a
+        else
+          let val mid = (a + b) div 2
+          in if before' (lo mid, p) then find (p, mid + 1, b) else find (p, a, mid) end
+
+      fun docs ({lo = p, hi = q} : span) =
+        let
+          val first = find (p, 0, n)
+          fun ands (i, depth) =
+            if i >= n orelse not (before' (lo i, q)) then []
+            else
+              case #1 (Vector.sub (toks, i)) of
+                  Token.LET => ands (i + 1, depth + 1)
+                | Token.LOCAL => ands (i + 1, depth + 1)
+                | Token.SIG => ands (i + 1, depth + 1)
+                | Token.STRUCT => ands (i + 1, depth + 1)
+                | Token.LPAREN => ands (i + 1, depth + 1)
+                | Token.END => ands (i + 1, depth - 1)
+                | Token.RPAREN => ands (i + 1, depth - 1)
+                | Token.AND =>
+                    if depth = 0 then docBefore i :: ands (i + 1, depth)
+                    else ands (i + 1, depth)
+                | _ => ands (i + 1, depth)
+        in docBefore first :: ands (first, 0) end
+    in { prog = prog, docs = docs } end
 
   (* ---- item extraction from the AST ---- *)
 
-  fun itemsOfSpec sp =
-    case specNode sp of
-        SpecVal binds =>
-          List.map (fn (v, t) =>
-            { kind = "val", name = v, detail = "val " ^ v ^ " : " ^ PpAst.ppTy t,
-              doc = "" }) binds
-      | SpecType binds =>
-          List.map (fn (tvs, nm) =>
-            { kind = "type", name = nm, detail = "type " ^ tv tvs ^ nm, doc = "" })
-            binds
-      | SpecEqtype binds =>
-          List.map (fn (tvs, nm) =>
-            { kind = "type", name = nm, detail = "eqtype " ^ tv tvs ^ nm, doc = "" })
-            binds
-      | SpecTypeDef binds =>
-          List.map (fn (tvs, nm, t) =>
-            { kind = "type", name = nm,
-              detail = "type " ^ tv tvs ^ nm ^ " = " ^ PpAst.ppTy t, doc = "" })
-            binds
-      | SpecDatatype dbs =>
-          List.map (fn db =>
-            { kind = "datatype", name = #name db, detail = datbindStr db, doc = "" })
-            dbs
-      | SpecException ebs =>
-          List.map (fn (c, tyo) =>
-            { kind = "exception", name = c, detail = "exception " ^ conStr (c, tyo),
-              doc = "" }) ebs
-      | SpecStructure binds =>
-          List.map (fn (nm, _) =>
-            { kind = "structure", name = nm, detail = "structure " ^ nm, doc = "" })
-            binds
-      | SpecInclude _ =>
-          [ { kind = "include", name = "include", detail = "include", doc = "" } ]
+  (* f gives what one binding declares, as a function of its documentation. *)
+  fun eachBinding f (binds, docs) =
+    case (binds, docs) of
+        ([], _) => []
+      | (b :: bs, []) => f b "" @ eachBinding f (bs, [])
+      | (b :: bs, d :: ds) => f b d @ eachBinding f (bs, ds)
 
-  fun itemsOfDec d =
-    case decNode d of
-        DVal (_, binds, _) =>
-          List.mapPartial
-            (fn ((PVar name, _), _) =>
-                  SOME { kind = "val", name = name, detail = "val " ^ name, doc = "" }
-              | _ => NONE) binds
-      | DFun (_, funs) =>
-          List.map (fn (name, _) =>
-            { kind = "fun", name = name, detail = "fun " ^ name, doc = "" }) funs
-      | DType binds =>
-          List.map (fn (tvs, nm, t) =>
-            { kind = "type", name = nm,
-              detail = "type " ^ tv tvs ^ nm ^ " = " ^ PpAst.ppTy t, doc = "" })
-            binds
-      | DDatatype (dbs, _) =>
-          List.map (fn db =>
-            { kind = "datatype", name = #name db, detail = datbindStr db, doc = "" })
-            dbs
-      | DException ebs =>
-          List.map (fn (c, tyo) =>
-            { kind = "exception", name = c, detail = "exception " ^ conStr (c, tyo),
-              doc = "" }) ebs
-      | DStructure binds =>
-          List.map (fn (nm, _) =>
-            { kind = "structure", name = nm, detail = "structure " ^ nm, doc = "" })
-            binds
-      | DSignature binds =>
-          List.map (fn (nm, _) =>
-            { kind = "signature", name = nm, detail = "signature " ^ nm, doc = "" })
-            binds
-      | _ => []
+  fun one (kind, name, detail) doc : item list =
+    [ { kind = kind, name = name, detail = detail, doc = doc } ]
 
-  fun itemsOfSigexp se =
+  fun typeItem kw (tvs, nm) = one ("type", nm, kw ^ " " ^ tv tvs ^ nm)
+  fun typeDefItem (tvs, nm, t) =
+    one ("type", nm, "type " ^ tv tvs ^ nm ^ " = " ^ PpAst.ppTy t)
+  fun datatypeItem (db : datbind) = one ("datatype", #name db, datbindStr db)
+  fun exceptionItem (c, tyo) = one ("exception", c, "exception " ^ conStr (c, tyo))
+
+  (* The variables a pattern binds, each with its type if annotated. A lone
+     identifier may also be a constructor without argument; those of the Basis
+     are known not to be variables. *)
+  fun boundVars p =
+    case patNode p of
+        PVar v =>
+          if Char.contains v #"."
+             orelse List.exists (fn c => c = v)
+                      ["true", "false", "nil", "NONE", "LESS", "EQUAL", "GREATER"]
+          then [] else [(v, NONE)]
+      | PTyped (p, t) =>
+          (case (patNode p, boundVars p) of
+               (PVar _, [(v, _)]) => [(v, SOME t)]
+             | (PAs _, (v, _) :: vs) => (v, SOME t) :: vs
+             | (_, vs) => vs)
+      | PAs (v, p) => (v, NONE) :: boundVars p
+      | PTuple ps => List.concat (List.map boundVars ps)
+      | PList ps => List.concat (List.map boundVars ps)
+      | PRecord (fs, _) => List.concat (List.map (boundVars o #2) fs)
+      | PCon (_, p) => boundVars p
+      | PInfix (_, l, r) => boundVars l @ boundVars r
+      | PWild => []
+      | PLit _ => []
+
+  (* Signatures by name, each with the `docs` of the source it is declared in. *)
+  type sigenv = (ident * (sigexp * (span -> string list))) list
+
+  (* The entry for nm, and the environment without it: looking up the names in a
+     signature found this way must end, even in `signature S = S`. *)
+  fun lookupSig (env : sigenv, nm) =
+    case env of
+        [] => NONE
+      | (k, v) :: rest =>
+          if k = nm then SOME (v, rest)
+          else
+            (case lookupSig (rest, nm) of
+                 NONE => NONE
+               | SOME (found, rest') => SOME (found, (k, v) :: rest'))
+
+  fun itemsOfSpec docs sp =
+    let fun each f binds = eachBinding f (binds, docs (specSpan sp))
+    in
+      case specNode sp of
+          SpecVal binds =>
+            each (fn (v, t) => one ("val", v, "val " ^ v ^ " : " ^ PpAst.ppTy t)) binds
+        | SpecType binds => each (typeItem "type") binds
+        | SpecEqtype binds => each (typeItem "eqtype") binds
+        | SpecTypeDef binds => each typeDefItem binds
+        | SpecDatatype dbs => each datatypeItem dbs
+        | SpecException ebs => each exceptionItem ebs
+        | SpecStructure binds =>
+            each (fn (nm, se) =>
+              one ("structure", nm, "structure " ^ nm ^ " : " ^ sigexpStr se)) binds
+        | SpecInclude se =>
+            each (fn se => one ("include", "include", "include " ^ sigexpStr se)) [se]
+    end
+
+  fun itemsOfDec docs d =
+    let fun each f binds = eachBinding f (binds, docs (decSpan d))
+    in
+      case decNode d of
+          DVal (_, binds, _) =>
+            each (fn (p, _) => fn doc =>
+              List.concat
+                (List.map
+                   (fn (v, tyo) =>
+                     one ("val", v,
+                          "val " ^ v ^ (case tyo of NONE => ""
+                                                  | SOME t => " : " ^ PpAst.ppTy t))
+                         doc)
+                   (boundVars p))) binds
+        | DFun (_, funs) =>
+            each (fn (name, _) => one ("fun", name, "fun " ^ name)) funs
+        | DType binds => each typeDefItem binds
+        | DDatatype (dbs, _) => each datatypeItem dbs
+        | DException ebs => each exceptionItem ebs
+        | DStructure binds =>
+            each (fn (nm, se) =>
+              one ("structure", nm, "structure " ^ nm ^ strSuffix se)) binds
+        | DSignature binds =>
+            each (fn (nm, _) => one ("signature", nm, "signature " ^ nm)) binds
+        | DLocal (_, ds) => List.concat (List.map (itemsOfDec docs) ds)
+        | _ => []
+    end
+
+  (* NONE if the signature is a name that no input file declares *)
+  fun itemsOfSigexp (env, docs) se =
     case se of
-        SigSig sps => List.concat (List.map itemsOfSpec sps)
-      | SigWhere (se, _) => itemsOfSigexp se
-      | SigId _ => []
+        SigSig sps => SOME (List.concat (List.map (itemsOfSpec docs) sps))
+      | SigWhere (se, _) => itemsOfSigexp (env, docs) se
+      | SigId nm =>
+          (case lookupSig (env, nm) of
+               NONE => NONE
+             | SOME ((se, docs), env) => itemsOfSigexp (env, docs) se)
 
-  fun itemsOfStrexp se =
+  (* the members a signature lets through, or all of them if it is not known *)
+  fun itemsOfSealed (env, docs) (se, sg) =
+    case itemsOfSigexp (env, docs) sg of
+        SOME items => items
+      | NONE => itemsOfStrexp (env, docs) se
+
+  and itemsOfStrexp (env, docs) se =
     case se of
-        StrStruct ds => List.concat (List.map itemsOfDec ds)
-      | StrConstraint (_, sg, _) => itemsOfSigexp sg
-      | StrLet (_, se) => itemsOfStrexp se
+        StrStruct ds => List.concat (List.map (itemsOfDec docs) ds)
+      | StrConstraint (se, sg, _) => itemsOfSealed (env, docs) (se, sg)
+      | StrLet (_, se) => itemsOfStrexp (env, docs) se
       | StrApp _ => []
       | StrId _ => []
 
-  fun modules src =
+  (* A module, and what its heading says after the name. *)
+  type entry = modul * string
+
+  fun entry (kind, name, suffix, items) doc : entry list =
+    [ ({ kind = kind, name = name, doc = doc, items = items }, suffix) ]
+
+  fun entriesOfDec (env, docs) d : entry list =
+    let fun each f binds = eachBinding f (binds, docs (decSpan d))
+    in
+      case decNode d of
+          DSignature binds =>
+            each (fn (nm, se) =>
+              entry ("signature", nm, case se of SigSig _ => "" | _ => " = " ^ sigexpStr se,
+                     Option.getOpt (itemsOfSigexp (env, docs) se, []))) binds
+        | DStructure binds =>
+            each (fn (nm, se) =>
+              entry ("structure", nm, strSuffix se, itemsOfStrexp (env, docs) se)) binds
+        | DFunctor binds =>
+            each (fn (fb : fctbind) =>
+              let
+                val arg = " (" ^ #arg fb ^ " : " ^ sigexpStr (#argSig fb) ^ ")"
+                val (result, items) =
+                  case #ascription fb of
+                      NONE => ("", itemsOfStrexp (env, docs) (#body fb))
+                    | SOME (opaque, sg) =>
+                        (ascriptionStr (sg, opaque),
+                         itemsOfSealed (env, docs) (#body fb, sg))
+              in entry ("functor", #name fb, arg ^ result, items) end) binds
+        | DLocal (_, ds) => List.concat (List.map (entriesOfDec (env, docs)) ds)
+        | _ => []
+    end
+
+  (* the signatures declared at top level, the latest first *)
+  fun sigsOf ({prog, docs} : source) : sigenv =
     let
-      val prog = Parser.parseString src
-      val docMap = collectDocs src
-      fun docOf nm =
-        case List.find (fn (k, _) => k = nm) docMap of
-            SOME (_, d) => d | NONE => ""
-      fun attach (it : item) =
-        { kind = #kind it, name = #name it, detail = #detail it, doc = docOf (#name it) }
-      fun moduleOfDec d =
+      fun ofDec (d, acc) =
         case decNode d of
             DSignature binds =>
-              SOME (List.map (fn (nm, se) =>
-                { kind = "signature", name = nm, doc = docOf nm,
-                  items = List.map attach (itemsOfSigexp se) }) binds)
-          | DStructure binds =>
-              SOME (List.map (fn (nm, se) =>
-                { kind = "structure", name = nm, doc = docOf nm,
-                  items = List.map attach (itemsOfStrexp se) }) binds)
-          | DFunctor binds =>
-              SOME (List.map (fn fb =>
-                { kind = "functor", name = #name fb, doc = docOf (#name fb),
-                  items = List.map attach (itemsOfStrexp (#body fb)) }) binds)
-          | _ => NONE
+              List.foldl (fn ((nm, se), acc) => (nm, (se, docs)) :: acc) acc binds
+          | DLocal (ds1, ds2) => List.foldl ofDec (List.foldl ofDec acc ds1) ds2
+          | _ => acc
+    in List.foldl ofDec [] prog end
+
+  (* A name means the signature of the same file, if it has one by that name. *)
+  fun entriesOfSources (sources : source list) : entry list =
+    let
+      val all = List.concat (List.map sigsOf sources)
     in
-      List.concat (List.mapPartial moduleOfDec prog)
+      List.concat
+        (List.map
+           (fn (source as {prog, docs}) =>
+             List.concat
+               (List.map (entriesOfDec (sigsOf source @ all, docs)) prog))
+           sources)
     end
+
+  fun modules src = List.map #1 (entriesOfSources [parseSource src])
+
+  (* The entries of the files that parse, and the name and error of the rest. *)
+  fun readFiles files =
+    let
+      fun go ([], sources, failed) = (entriesOfSources (List.rev sources), List.rev failed)
+        | go ((name, src) :: rest, sources, failed) =
+            let fun fail message = go (rest, sources, (name, message) :: failed)
+            in
+              case (SOME (parseSource src), "")
+                   handle Lexer.Lex m => (NONE, m)
+                        | Parser.Parse m => (NONE, m)
+                        | Chr => (NONE, "bad character escape") of
+                  (SOME source, _) => go (rest, source :: sources, failed)
+                | (NONE, message) => fail message
+            end
+    in go (files, [], []) end
+
+  fun modulesOfFiles files =
+    let val (entries, failed) = readFiles files
+    in { modules = List.map #1 entries, failed = failed } end
 
   (* ---- HTML rendering via sml-html ---- *)
 
@@ -230,10 +355,10 @@ struct
           else [ Html.text " - ",
                  Html.el "span" [("class", "doc")] [Html.text (#doc it)] ]))
 
-  fun moduleNode (m : modul) =
+  fun moduleNode ((m, suffix) : entry) =
     Html.el "section" []
       ([ Html.raw "\n",
-         Html.el "h2" [] [Html.text (#kind m ^ " " ^ #name m)],
+         Html.el "h2" [] [Html.text (#kind m ^ " " ^ #name m ^ suffix)],
          Html.raw "\n" ]
        @ (if #doc m = "" then []
           else [ Html.el "p" [("class", "doc")] [Html.text (#doc m)],
@@ -243,7 +368,26 @@ struct
               @ [Html.raw "\n"]),
            Html.raw "\n" ])
 
-  fun htmlIndex (title, mods) =
+  fun failedNodes [] = []
+    | failedNodes failed =
+        [ Html.el "section" []
+            [ Html.raw "\n",
+              Html.el "h2" [] [Html.text "Unparsed files"],
+              Html.raw "\n",
+              Html.el "ul" []
+                (List.concat
+                   (List.map
+                      (fn (file, message) =>
+                        [ Html.raw "\n",
+                          Html.el "li" []
+                            [ Html.el "code" [] [Html.text file],
+                              Html.text (" - " ^ message) ] ])
+                      failed)
+                 @ [Html.raw "\n"]),
+              Html.raw "\n" ],
+          Html.raw "\n" ]
+
+  fun htmlIndex (title, mods, failed) =
     Html.el "html" [("lang", "en")]
       [ Html.raw "\n",
         Html.el "head" []
@@ -257,24 +401,31 @@ struct
           ([ Html.raw "\n",
              Html.el "h1" [] [Html.text title],
              Html.raw "\n" ]
-           @ List.concat (List.map (fn m => [moduleNode m, Html.raw "\n"]) mods)),
+           @ List.concat (List.map (fn m => [moduleNode m, Html.raw "\n"]) mods)
+           @ failedNodes failed),
         Html.raw "\n" ]
 
   fun renderString {title, files} =
-    let val mods = List.concat (List.map (fn (_, src) => modules src) files)
-    in Html.document (htmlIndex (title, mods)) ^ "\n" end
+    let val (mods, failed) = readFiles files
+    in Html.document (htmlIndex (title, mods, failed)) ^ "\n" end
 
   fun markdownString {title, files} =
     let
-      val mods = List.concat (List.map (fn (_, src) => modules src) files)
+      val (mods, failed) = readFiles files
       fun itemMd (it : item) =
         "- `" ^ #detail it ^ "`"
         ^ (if #doc it = "" then "" else " - " ^ #doc it)
-      fun modMd (m : modul) =
-        "## " ^ #kind m ^ " " ^ #name m ^ "\n"
+      fun modMd ((m, suffix) : entry) =
+        "## " ^ #kind m ^ " " ^ #name m ^ suffix ^ "\n"
         ^ (if #doc m = "" then "" else "\n" ^ #doc m ^ "\n")
         ^ "\n" ^ String.concatWith "\n" (List.map itemMd (#items m)) ^ "\n"
-    in "# " ^ title ^ "\n\n" ^ String.concatWith "\n" (List.map modMd mods) end
+      val failedMd =
+        if List.null failed then []
+        else [ "## Unparsed files\n\n"
+               ^ String.concat
+                   (List.map (fn (file, message) =>
+                      "- `" ^ file ^ "` - " ^ message ^ "\n") failed) ]
+    in "# " ^ title ^ "\n\n" ^ String.concatWith "\n" (List.map modMd mods @ failedMd) end
 
   (* ---- thin file-I/O shell ---- *)
 
@@ -292,6 +443,11 @@ struct
       val () = TextIO.closeIn ins
     in s end
 
+  (* The last arc of a directory's path, however it is written; "/" has none. *)
+  fun dirTitle root =
+    let val path = OS.Path.mkCanonical root
+    in case OS.Path.file path of "" => path | name => name end
+
   fun render {root, out} =
     let
       val dir = OS.FileSys.openDir root
@@ -304,7 +460,7 @@ struct
         (List.filter (fn e =>
             String.isSuffix ".sig" e orelse String.isSuffix ".sml" e) entries)
       val files = List.map (fn e => (e, readFile (OS.Path.concat (root, e)))) srcs
-      val html = renderString {title = OS.Path.file root, files = files}
+      val html = renderString {title = dirTitle root, files = files}
       val outs = TextIO.openOut out
       val () = TextIO.output (outs, html)
       val () = TextIO.closeOut outs
