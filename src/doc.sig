@@ -6,8 +6,16 @@
    members) together with `(** ... *)` doc-comments, and emits a static HTML
    (or Markdown) index.
 
-   The pure core (`modules`, `renderString`, `markdownString`) is deterministic
-   and golden-tested; `render` is the thin file-I/O shell. *)
+   A doc-comment starts with exactly two asterisks and documents the declaration,
+   specification or `and` binding that is the next thing after it; one that
+   stands before anything else is ignored. A structure or functor with a result
+   signature lists the members of that signature, looked up by name among all the
+   inputs; one without a doc-comment there takes that of its declaration in the
+   body. If no input declares the signature, the members of the body are listed
+   instead.
+
+   The pure core (`modules`, `modulesOfFiles`, `renderString`, `markdownString`)
+   is deterministic and golden-tested; `render` is the thin file-I/O shell. *)
 
 signature DOC =
 sig
@@ -18,10 +26,18 @@ sig
   (* A top-level signature / structure / functor and its members. *)
   type modul = { kind : string, name : string, doc : string, items : item list }
 
-  (* Extract the modules documented in a single source string. *)
+  (* Extract the modules documented in a single source string. Source that the
+     sml-mlast frontend does not accept raises its `Lexer.Lex` or
+     `Parser.Parse`. *)
   val modules : string -> modul list
 
-  (* Pure HTML index page for a set of (filename, source) inputs. *)
+  (* The same for a set of (filename, source) inputs, in order. An input that
+     does not parse is left out and listed in `failed` as (filename, error). *)
+  val modulesOfFiles : (string * string) list
+                       -> { modules : modul list, failed : (string * string) list }
+
+  (* Pure HTML index page for a set of (filename, source) inputs. Those that do
+     not parse are named in a closing "Unparsed files" section. *)
   val renderString   : { title : string, files : (string * string) list } -> string
 
   (* Pure Markdown index for the same inputs. *)
